@@ -1,0 +1,488 @@
+#!/usr/bin/env node
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { homedir } from "os";
+import { join } from "path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+
+// Config file handling
+const CONFIG_DIR = join(homedir(), ".config", "open-meteo-mcp-lite");
+const CONFIG_FILE = join(CONFIG_DIR, "config.json");
+
+interface Config {
+  defaultLocation?: {
+    name: string;
+    latitude: number;
+    longitude: number;
+  };
+}
+
+function loadConfig(): Config {
+  try {
+    if (existsSync(CONFIG_FILE)) {
+      return JSON.parse(readFileSync(CONFIG_FILE, "utf-8"));
+    }
+  } catch {
+    // Ignore errors, return empty config
+  }
+  return {};
+}
+
+function saveConfig(config: Config): void {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+}
+
+// WMO Weather interpretation codes
+const WMO_CODES: Record<number, string> = {
+  0: "Clear sky",
+  1: "Mainly clear",
+  2: "Partly cloudy",
+  3: "Overcast",
+  45: "Foggy",
+  48: "Depositing rime fog",
+  51: "Light drizzle",
+  53: "Moderate drizzle",
+  55: "Dense drizzle",
+  56: "Light freezing drizzle",
+  57: "Dense freezing drizzle",
+  61: "Slight rain",
+  63: "Moderate rain",
+  65: "Heavy rain",
+  66: "Light freezing rain",
+  67: "Heavy freezing rain",
+  71: "Slight snow",
+  73: "Moderate snow",
+  75: "Heavy snow",
+  77: "Snow grains",
+  80: "Slight rain showers",
+  81: "Moderate rain showers",
+  82: "Violent rain showers",
+  85: "Slight snow showers",
+  86: "Heavy snow showers",
+  95: "Thunderstorm",
+  96: "Thunderstorm with slight hail",
+  99: "Thunderstorm with heavy hail",
+};
+
+function getWeatherDescription(code: number): string {
+  return WMO_CODES[code] || `Unknown (${code})`;
+}
+
+// Open-Meteo API helpers
+const GEOCODING_API = "https://geocoding-api.open-meteo.com/v1/search";
+const FORECAST_API = "https://api.open-meteo.com/v1/forecast";
+
+interface GeocodingResult {
+  id: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  elevation?: number;
+  timezone: string;
+  country?: string;
+  country_code?: string;
+  admin1?: string;
+  population?: number;
+}
+
+interface GeocodingResponse {
+  results?: GeocodingResult[];
+}
+
+interface ForecastResponse {
+  latitude: number;
+  longitude: number;
+  elevation: number;
+  timezone: string;
+  timezone_abbreviation: string;
+  current?: {
+    time: string;
+    temperature_2m: number;
+    relative_humidity_2m: number;
+    apparent_temperature: number;
+    weather_code: number;
+    surface_pressure: number;
+    wind_speed_10m: number;
+    wind_direction_10m: number;
+    wind_gusts_10m: number;
+    uv_index: number;
+  };
+  current_units?: Record<string, string>;
+  daily?: {
+    time: string[];
+    temperature_2m_max: number[];
+    temperature_2m_min: number[];
+    weather_code: number[];
+    precipitation_sum: number[];
+    precipitation_probability_max: number[];
+    wind_speed_10m_max: number[];
+    sunrise: string[];
+    sunset: string[];
+    surface_pressure_max?: number[];
+    surface_pressure_min?: number[];
+  };
+  daily_units?: Record<string, string>;
+}
+
+async function searchLocation(query: string, limit = 5): Promise<GeocodingResult[]> {
+  const url = new URL(GEOCODING_API);
+  url.searchParams.set("name", query);
+  url.searchParams.set("count", String(limit));
+  url.searchParams.set("language", "en");
+  url.searchParams.set("format", "json");
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    throw new Error(`Geocoding API error: ${response.status}`);
+  }
+
+  const data = (await response.json()) as GeocodingResponse;
+  return data.results || [];
+}
+
+async function getWeatherData(
+  latitude: number,
+  longitude: number,
+  forecastDays = 7
+): Promise<ForecastResponse> {
+  const url = new URL(FORECAST_API);
+  url.searchParams.set("latitude", String(latitude));
+  url.searchParams.set("longitude", String(longitude));
+  url.searchParams.set(
+    "current",
+    "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index"
+  );
+  url.searchParams.set(
+    "daily",
+    "temperature_2m_max,temperature_2m_min,weather_code,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset"
+  );
+  url.searchParams.set("forecast_days", String(forecastDays));
+  url.searchParams.set("timezone", "auto");
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    throw new Error(`Forecast API error: ${response.status}`);
+  }
+
+  return (await response.json()) as ForecastResponse;
+}
+
+function formatCurrentWeather(data: ForecastResponse): string {
+  const c = data.current;
+  const units = data.current_units;
+  if (!c || !units) return "No current weather data available";
+
+  const lines = [
+    `Current Weather (${data.timezone})`,
+    `Time: ${c.time}`,
+    "",
+    `Temperature: ${c.temperature_2m}${units.temperature_2m}`,
+    `Feels like: ${c.apparent_temperature}${units.apparent_temperature}`,
+    `Humidity: ${c.relative_humidity_2m}${units.relative_humidity_2m}`,
+    `Condition: ${getWeatherDescription(c.weather_code)}`,
+    "",
+    `Pressure: ${c.surface_pressure} ${units.surface_pressure}`,
+    "",
+    `Wind: ${c.wind_speed_10m} ${units.wind_speed_10m} from ${c.wind_direction_10m}${units.wind_direction_10m}`,
+    `Gusts: ${c.wind_gusts_10m} ${units.wind_gusts_10m}`,
+    `UV Index: ${c.uv_index}`,
+  ];
+
+  return lines.join("\n");
+}
+
+function formatForecast(data: ForecastResponse): string {
+  const d = data.daily;
+  const units = data.daily_units;
+  if (!d || !units) return "No forecast data available";
+
+  const lines = [`Weather Forecast (${data.timezone})`, ""];
+
+  for (let i = 0; i < d.time.length; i++) {
+    const date = new Date(d.time[i]).toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+
+    lines.push(`${date}`);
+    lines.push(`  ${getWeatherDescription(d.weather_code[i])}`);
+    lines.push(
+      `  High: ${d.temperature_2m_max[i]}${units.temperature_2m_max} / Low: ${d.temperature_2m_min[i]}${units.temperature_2m_min}`
+    );
+    lines.push(
+      `  Precipitation: ${d.precipitation_sum[i]}${units.precipitation_sum} (${d.precipitation_probability_max[i]}% chance)`
+    );
+    lines.push(`  Wind: up to ${d.wind_speed_10m_max[i]} ${units.wind_speed_10m_max}`);
+    lines.push(`  Sunrise: ${d.sunrise[i].split("T")[1]} / Sunset: ${d.sunset[i].split("T")[1]}`);
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+// Create MCP server
+const server = new McpServer({
+  name: "open-meteo-mcp-lite",
+  version: "0.1.0",
+});
+
+// Tool: set_default_location
+server.tool(
+  "set_default_location",
+  "Set a default location for weather queries when no location is specified",
+  {
+    location: z.string().describe("City name to set as default"),
+  },
+  async ({ location }) => {
+    try {
+      const results = await searchLocation(location, 1);
+      if (results.length === 0) {
+        return {
+          content: [{ type: "text", text: `Location "${location}" not found` }],
+          isError: true,
+        };
+      }
+
+      const loc = results[0];
+      const config = loadConfig();
+      config.defaultLocation = {
+        name: [loc.name, loc.admin1, loc.country].filter(Boolean).join(", "),
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+      };
+      saveConfig(config);
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Default location set to: ${config.defaultLocation.name}\nCoordinates: ${loc.latitude}, ${loc.longitude}\n\nNow you can use get_weather or get_forecast without specifying a location.`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error setting default location: ${error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// Tool: get_default_location
+server.tool(
+  "get_default_location",
+  "Get the currently configured default location",
+  {},
+  async () => {
+    const config = loadConfig();
+    if (!config.defaultLocation) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: "No default location set. Use set_default_location to configure one.",
+          },
+        ],
+      };
+    }
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Default location: ${config.defaultLocation.name}\nCoordinates: ${config.defaultLocation.latitude}, ${config.defaultLocation.longitude}`,
+        },
+      ],
+    };
+  }
+);
+
+// Tool: search_location
+server.tool(
+  "search_location",
+  "Search for a location by name to get coordinates",
+  {
+    query: z.string().describe("City name or location to search for"),
+    limit: z.number().optional().default(5).describe("Maximum number of results (1-10)"),
+  },
+  async ({ query, limit }) => {
+    try {
+      const results = await searchLocation(query, Math.min(limit ?? 5, 10));
+
+      if (results.length === 0) {
+        return {
+          content: [{ type: "text", text: `No locations found for "${query}"` }],
+        };
+      }
+
+      const formatted = results
+        .map((r, i) => {
+          const parts = [r.name];
+          if (r.admin1) parts.push(r.admin1);
+          if (r.country) parts.push(r.country);
+          return `${i + 1}. ${parts.join(", ")}\n   Coordinates: ${r.latitude}, ${r.longitude}\n   Timezone: ${r.timezone}`;
+        })
+        .join("\n\n");
+
+      return {
+        content: [{ type: "text", text: `Locations matching "${query}":\n\n${formatted}` }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error searching location: ${error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// Tool: get_weather
+server.tool(
+  "get_weather",
+  "Get current weather conditions for a location",
+  {
+    location: z.string().optional().describe("City name to search for"),
+    latitude: z.number().optional().describe("Latitude coordinate"),
+    longitude: z.number().optional().describe("Longitude coordinate"),
+  },
+  async ({ location, latitude, longitude }) => {
+    try {
+      let lat = latitude;
+      let lon = longitude;
+      let locationName = location;
+
+      // If location name provided, geocode it first
+      if (location && (lat === undefined || lon === undefined)) {
+        const results = await searchLocation(location, 1);
+        if (results.length === 0) {
+          return {
+            content: [{ type: "text", text: `Location "${location}" not found` }],
+            isError: true,
+          };
+        }
+        lat = results[0].latitude;
+        lon = results[0].longitude;
+      }
+
+      // Fall back to default location if no location specified
+      if (lat === undefined || lon === undefined) {
+        const config = loadConfig();
+        if (config.defaultLocation) {
+          lat = config.defaultLocation.latitude;
+          lon = config.defaultLocation.longitude;
+          locationName = config.defaultLocation.name;
+        }
+      }
+
+      if (lat === undefined || lon === undefined) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "No location specified and no default location set. Use set_default_location to configure one, or provide a location.",
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const data = await getWeatherData(lat, lon, 1);
+      let formatted = formatCurrentWeather(data);
+      if (locationName && !location) {
+        formatted = `Location: ${locationName}\n\n${formatted}`;
+      }
+
+      return {
+        content: [{ type: "text", text: formatted }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error getting weather: ${error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// Tool: get_forecast
+server.tool(
+  "get_forecast",
+  "Get weather forecast for a location (up to 16 days)",
+  {
+    location: z.string().optional().describe("City name to search for"),
+    latitude: z.number().optional().describe("Latitude coordinate"),
+    longitude: z.number().optional().describe("Longitude coordinate"),
+    days: z.number().optional().default(7).describe("Number of forecast days (1-16)"),
+  },
+  async ({ location, latitude, longitude, days }) => {
+    try {
+      let lat = latitude;
+      let lon = longitude;
+      let locationName = location;
+
+      // If location name provided, geocode it first
+      if (location && (lat === undefined || lon === undefined)) {
+        const results = await searchLocation(location, 1);
+        if (results.length === 0) {
+          return {
+            content: [{ type: "text", text: `Location "${location}" not found` }],
+            isError: true,
+          };
+        }
+        lat = results[0].latitude;
+        lon = results[0].longitude;
+      }
+
+      // Fall back to default location if no location specified
+      if (lat === undefined || lon === undefined) {
+        const config = loadConfig();
+        if (config.defaultLocation) {
+          lat = config.defaultLocation.latitude;
+          lon = config.defaultLocation.longitude;
+          locationName = config.defaultLocation.name;
+        }
+      }
+
+      if (lat === undefined || lon === undefined) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "No location specified and no default location set. Use set_default_location to configure one, or provide a location.",
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const forecastDays = Math.max(1, Math.min(days ?? 7, 16));
+      const data = await getWeatherData(lat, lon, forecastDays);
+      let formatted = formatForecast(data);
+      if (locationName && !location) {
+        formatted = `Location: ${locationName}\n\n${formatted}`;
+      }
+
+      return {
+        content: [{ type: "text", text: formatted }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error getting forecast: ${error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// Start server
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch(console.error);
