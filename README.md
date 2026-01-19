@@ -64,7 +64,12 @@ Add to your Claude Desktop config:
 Set a default location for weather queries. Stored in `~/.config/open-meteo-mcp-lite/config.json`.
 
 **Parameters:**
-- `location` (string, required): City name to set as default
+- `location` (string, optional): City name to set as default
+- `latitude` (number, optional): Latitude coordinate
+- `longitude` (number, optional): Longitude coordinate
+- `name` (string, optional): Custom name for the location (used with coordinates)
+
+Provide either `location` OR both `latitude`/`longitude`.
 
 ### get_default_location
 
@@ -99,18 +104,27 @@ Get weather forecast up to 16 days. Uses default location if none specified.
 
 ## Usage
 
-First, set your default location:
+Set your default location by city name:
 
 ```
-> set_default_location("Barcelona")
+> set_default_location(location="Barcelona")
 Default location set to: Barcelona, Catalonia, Spain
+Coordinates: 41.38879, 2.15899
+```
+
+Or by exact coordinates:
+
+```
+> set_default_location(latitude=41.5247, longitude=2.0214, name="Home")
+Default location set to: Home
+Coordinates: 41.5247, 2.0214
 ```
 
 Then just ask for weather without specifying location:
 
 ```
 > get_weather()
-Location: Barcelona, Catalonia, Spain
+Location: Home
 
 Current Weather (Europe/Madrid)
 ...

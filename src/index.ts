@@ -235,24 +235,47 @@ server.tool(
   "set_default_location",
   "Set a default location for weather queries when no location is specified",
   {
-    location: z.string().describe("City name to set as default"),
+    location: z.string().optional().describe("City name to set as default"),
+    latitude: z.number().optional().describe("Latitude coordinate"),
+    longitude: z.number().optional().describe("Longitude coordinate"),
+    name: z.string().optional().describe("Custom name for the location (used with coordinates)"),
   },
-  async ({ location }) => {
+  async ({ location, latitude, longitude, name }) => {
     try {
-      const results = await searchLocation(location, 1);
-      if (results.length === 0) {
+      let lat: number;
+      let lon: number;
+      let locationName: string;
+
+      // If coordinates provided, use them directly
+      if (latitude !== undefined && longitude !== undefined) {
+        lat = latitude;
+        lon = longitude;
+        locationName = name || `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
+      } else if (location) {
+        // Otherwise geocode the location name
+        const results = await searchLocation(location, 1);
+        if (results.length === 0) {
+          return {
+            content: [{ type: "text", text: `Location "${location}" not found` }],
+            isError: true,
+          };
+        }
+        const loc = results[0];
+        lat = loc.latitude;
+        lon = loc.longitude;
+        locationName = [loc.name, loc.admin1, loc.country].filter(Boolean).join(", ");
+      } else {
         return {
-          content: [{ type: "text", text: `Location "${location}" not found` }],
+          content: [{ type: "text", text: "Please provide either a location name or coordinates (latitude and longitude)" }],
           isError: true,
         };
       }
 
-      const loc = results[0];
       const config = loadConfig();
       config.defaultLocation = {
-        name: [loc.name, loc.admin1, loc.country].filter(Boolean).join(", "),
-        latitude: loc.latitude,
-        longitude: loc.longitude,
+        name: locationName,
+        latitude: lat,
+        longitude: lon,
       };
       saveConfig(config);
 
@@ -260,7 +283,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Default location set to: ${config.defaultLocation.name}\nCoordinates: ${loc.latitude}, ${loc.longitude}\n\nNow you can use get_weather or get_forecast without specifying a location.`,
+            text: `Default location set to: ${locationName}\nCoordinates: ${lat}, ${lon}\n\nNow you can use get_weather or get_forecast without specifying a location.`,
           },
         ],
       };
