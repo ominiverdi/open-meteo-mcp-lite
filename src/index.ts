@@ -194,6 +194,18 @@ function formatCurrentWeather(data: ForecastResponse): string {
   return lines.join("\n");
 }
 
+function formatDailyDate(dateString: string): string {
+  const [year, month, day] = dateString.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return date.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 function formatForecast(data: ForecastResponse): string {
   const d = data.daily;
   const units = data.daily_units;
@@ -202,11 +214,7 @@ function formatForecast(data: ForecastResponse): string {
   const lines = [`Weather Forecast (${data.timezone})`, ""];
 
   for (let i = 0; i < d.time.length; i++) {
-    const date = new Date(d.time[i]).toLocaleDateString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
+    const date = formatDailyDate(d.time[i]);
 
     lines.push(`${date}`);
     lines.push(`  ${getWeatherDescription(d.weather_code[i])}`);
