@@ -6,6 +6,7 @@ import { z } from "zod";
 import { homedir } from "os";
 import { join } from "path";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { fileURLToPath } from "url";
 
 // Config file handling
 const CONFIG_DIR = join(homedir(), ".config", "open-meteo-mcp-lite");
@@ -67,7 +68,7 @@ const WMO_CODES: Record<number, string> = {
   99: "Thunderstorm with heavy hail",
 };
 
-function getWeatherDescription(code: number): string {
+export function getWeatherDescription(code: number): string {
   return WMO_CODES[code] || `Unknown (${code})`;
 }
 
@@ -185,7 +186,7 @@ async function getWeatherData(
   return (await response.json()) as ForecastResponse;
 }
 
-function formatCurrentWeather(data: ForecastResponse): string {
+export function formatCurrentWeather(data: ForecastResponse): string {
   const c = data.current;
   const units = data.current_units;
   if (!c || !units) return "No current weather data available";
@@ -221,7 +222,7 @@ function formatDailyDate(dateString: string): string {
   });
 }
 
-function formatForecast(data: ForecastResponse): string {
+export function formatForecast(data: ForecastResponse): string {
   const d = data.daily;
   const units = data.daily_units;
   if (!d || !units) return "No forecast data available";
@@ -558,4 +559,6 @@ async function main() {
   await server.connect(transport);
 }
 
-main().catch(console.error);
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch(console.error);
+}
