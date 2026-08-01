@@ -127,6 +127,21 @@ interface ForecastResponse {
   daily_units?: Record<string, string>;
 }
 
+async function formatApiError(response: Response, apiName: string): Promise<Error> {
+  let details = "";
+
+  try {
+    const body = (await response.text()).trim();
+    if (body) {
+      details = `: ${body.slice(0, 500)}`;
+    }
+  } catch {
+    // Ignore body read errors and fall back to status-only error.
+  }
+
+  return new Error(`${apiName} API error: ${response.status} ${response.statusText}${details}`.trim());
+}
+
 async function searchLocation(query: string, limit = 5): Promise<GeocodingResult[]> {
   const url = new URL(GEOCODING_API);
   url.searchParams.set("name", query);
@@ -136,7 +151,7 @@ async function searchLocation(query: string, limit = 5): Promise<GeocodingResult
 
   const response = await fetch(url.toString());
   if (!response.ok) {
-    throw new Error(`Geocoding API error: ${response.status}`);
+    throw await formatApiError(response, "Geocoding");
   }
 
   const data = (await response.json()) as GeocodingResponse;
@@ -164,7 +179,7 @@ async function getWeatherData(
 
   const response = await fetch(url.toString());
   if (!response.ok) {
-    throw new Error(`Forecast API error: ${response.status}`);
+    throw await formatApiError(response, "Forecast");
   }
 
   return (await response.json()) as ForecastResponse;
