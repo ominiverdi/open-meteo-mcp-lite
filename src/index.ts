@@ -126,6 +126,21 @@ interface ForecastResponse {
     surface_pressure_min?: number[];
   };
   daily_units?: Record<string, string>;
+  hourly?: {
+    time: string[];
+    temperature_2m: number[];
+    relative_humidity_2m: number[];
+    apparent_temperature: number[];
+    weather_code: number[];
+    precipitation_probability: number[];
+    precipitation: number[];
+    surface_pressure: number[];
+    wind_speed_10m: number[];
+    wind_direction_10m: number[];
+    wind_gusts_10m: number[];
+    uv_index: number[];
+  };
+  hourly_units?: Record<string, string>;
 }
 
 async function formatApiError(response: Response, apiName: string): Promise<Error> {
@@ -174,6 +189,29 @@ async function getWeatherData(
   url.searchParams.set(
     "daily",
     "temperature_2m_max,temperature_2m_min,weather_code,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset"
+  );
+  url.searchParams.set("forecast_days", String(forecastDays));
+  url.searchParams.set("timezone", "auto");
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    throw await formatApiError(response, "Forecast");
+  }
+
+  return (await response.json()) as ForecastResponse;
+}
+
+async function getHourlyWeatherData(
+  latitude: number,
+  longitude: number,
+  forecastDays = 1
+): Promise<ForecastResponse> {
+  const url = new URL(FORECAST_API);
+  url.searchParams.set("latitude", String(latitude));
+  url.searchParams.set("longitude", String(longitude));
+  url.searchParams.set(
+    "hourly",
+    "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,precipitation_probability,precipitation,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index"
   );
   url.searchParams.set("forecast_days", String(forecastDays));
   url.searchParams.set("timezone", "auto");
@@ -248,6 +286,37 @@ export function formatForecast(data: ForecastResponse): string {
   return lines.join("\n");
 }
 
+export function formatHourlyForecast(data: ForecastResponse, hours: number): string {
+  const h = data.hourly;
+  const units = data.hourly_units;
+  if (!h || !units) return "No hourly forecast data available";
+
+  const lines = [`Hourly Forecast (${data.timezone})`, ""];
+  const count = Math.min(hours, h.time.length);
+
+  for (let i = 0; i < count; i++) {
+    const [date, time] = h.time[i].split("T");
+    const previousDate = i > 0 ? h.time[i - 1].split("T")[0] : undefined;
+
+    if (date !== previousDate) {
+      lines.push(formatDailyDate(date));
+    }
+
+    lines.push(
+      `${time}  ${getWeatherDescription(h.weather_code[i])}  ${h.temperature_2m[i]}${units.temperature_2m}, feels ${h.apparent_temperature[i]}${units.apparent_temperature}`
+    );
+    lines.push(
+      `       Humidity: ${h.relative_humidity_2m[i]}${units.relative_humidity_2m}, Pressure: ${h.surface_pressure[i]} ${units.surface_pressure}`
+    );
+    lines.push(
+      `       Precip: ${h.precipitation[i]}${units.precipitation} (${h.precipitation_probability[i]}${units.precipitation_probability}), Wind: ${h.wind_speed_10m[i]} ${units.wind_speed_10m} from ${h.wind_direction_10m[i]}${units.wind_direction_10m}, Gusts: ${h.wind_gusts_10m[i]} ${units.wind_gusts_10m}, UV: ${h.uv_index[i]}`
+    );
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
 // Create MCP server
 const server = new McpServer({
   name: "open-meteo-mcp-lite",
@@ -258,6 +327,7 @@ const latitudeSchema = z.number().min(-90).max(90).describe("Latitude coordinate
 const longitudeSchema = z.number().min(-180).max(180).describe("Longitude coordinate");
 const limitSchema = z.number().int().min(1).max(10).default(5).describe("Maximum number of results (1-10)");
 const daysSchema = z.number().int().min(1).max(16).default(7).describe("Number of forecast days (1-16)");
+const hoursSchema = z.number().int().min(1).max(384).default(24).describe("Number of forecast hours (1-384)");
 
 function hasPartialCoordinates(latitude: number | undefined, longitude: number | undefined): boolean {
   return (latitude === undefined) !== (longitude === undefined);
@@ -327,7 +397,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Default location set to: ${locationName}\nCoordinates: ${lat}, ${lon}\n\nNow you can use get_weather or get_forecast without specifying a location.`,
+            text: `Default location set to: ${locationName}\nCoordinates: ${lat}, ${lon}\n\nNow you can use get_weather, get_forecast, or get_hourly_forecast without specifying a location.`,
           },
         ],
       };
@@ -547,6 +617,80 @@ server.tool(
     } catch (error) {
       return {
         content: [{ type: "text", text: `Error getting forecast: ${error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// Tool: get_hourly_forecast
+server.tool(
+  "get_hourly_forecast",
+  "Get hourly weather forecast for a location (up to 384 hours / 16 days)",
+  {
+    location: z.string().optional().describe("City name to search for"),
+    latitude: latitudeSchema.optional(),
+    longitude: longitudeSchema.optional(),
+    hours: hoursSchema,
+  },
+  async ({ location, latitude, longitude, hours }) => {
+    try {
+      let lat = latitude;
+      let lon = longitude;
+      let locationName = location;
+
+      if (hasPartialCoordinates(lat, lon)) {
+        return partialCoordinatesError();
+      }
+
+      // If location name provided, geocode it first
+      if (location && (lat === undefined || lon === undefined)) {
+        const results = await searchLocation(location, 1);
+        if (results.length === 0) {
+          return {
+            content: [{ type: "text", text: `Location "${location}" not found` }],
+            isError: true,
+          };
+        }
+        lat = results[0].latitude;
+        lon = results[0].longitude;
+      }
+
+      // Fall back to default location if no location specified
+      if (lat === undefined || lon === undefined) {
+        const config = loadConfig();
+        if (config.defaultLocation) {
+          lat = config.defaultLocation.latitude;
+          lon = config.defaultLocation.longitude;
+          locationName = config.defaultLocation.name;
+        }
+      }
+
+      if (lat === undefined || lon === undefined) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "No location specified and no default location set. Use set_default_location to configure one, or provide a location.",
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const forecastDays = Math.ceil(hours / 24);
+      const data = await getHourlyWeatherData(lat, lon, forecastDays);
+      let formatted = formatHourlyForecast(data, hours);
+      if (locationName && !location) {
+        formatted = `Location: ${locationName}\n\n${formatted}`;
+      }
+
+      return {
+        content: [{ type: "text", text: formatted }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error getting hourly forecast: ${error}` }],
         isError: true,
       };
     }

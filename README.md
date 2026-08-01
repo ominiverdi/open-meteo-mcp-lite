@@ -8,6 +8,7 @@ Simple, fast, no API key required.
 
 - **Current weather**: temperature, humidity, wind, pressure, UV index
 - **Forecasts**: up to 16 days with daily high/low, precipitation, sunrise/sunset
+- **Hourly forecasts**: up to 384 hours with temperature, precipitation, wind, pressure, UV index
 - **Location search**: geocoding by city name
 - **Pressure data**: surface pressure for weather tracking
 - **Default location**: set once, query without specifying location
@@ -102,6 +103,16 @@ Get weather forecast up to 16 days. Uses default location if none specified.
 - `longitude` (number, optional): Longitude coordinate
 - `days` (number, optional): Forecast days 1-16, default 7
 
+### get_hourly_forecast
+
+Get hourly weather forecast up to 384 hours (16 days). Uses default location if none specified.
+
+**Parameters:**
+- `location` (string, optional): City name
+- `latitude` (number, optional): Latitude coordinate
+- `longitude` (number, optional): Longitude coordinate
+- `hours` (number, optional): Forecast hours 1-384, default 24
+
 ## Usage
 
 Set your default location by city name:
@@ -161,6 +172,17 @@ Mon, Jan 20
   Precipitation: 0mm (0% chance)
   Wind: up to 15 km/h
   Sunrise: 08:15 / Sunset: 18:02
+```
+
+### Hourly Forecast
+
+```
+Hourly Forecast (Europe/Madrid)
+
+Mon, Jan 20
+00:00  Partly cloudy  8.5°C, feels 6.2°C
+       Humidity: 72%, Pressure: 1023.4 hPa
+       Precip: 0mm (0%), Wind: 12.3 km/h from 270°, Gusts: 18.5 km/h, UV: 0
 ```
 
 ## Config File
