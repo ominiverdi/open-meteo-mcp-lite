@@ -1,6 +1,6 @@
 {
   "name": "open-meteo-mcp-lite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A lightweight MCP server for Open-Meteo weather API - current weather, forecasts, and pressure data",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -40,7 +40,10 @@
     "node": ">=18"
   },
   "files": [
-    "dist"
+    "dist/index.js",
+    "dist/index.js.map",
+    "dist/index.d.ts",
+    "dist/index.d.ts.map"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.25.2",
