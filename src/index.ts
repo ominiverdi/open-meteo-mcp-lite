@@ -230,14 +230,30 @@ const server = new McpServer({
   version: "0.1.0",
 });
 
+const latitudeSchema = z.number().min(-90).max(90).describe("Latitude coordinate");
+const longitudeSchema = z.number().min(-180).max(180).describe("Longitude coordinate");
+const limitSchema = z.number().int().min(1).max(10).default(5).describe("Maximum number of results (1-10)");
+const daysSchema = z.number().int().min(1).max(16).default(7).describe("Number of forecast days (1-16)");
+
+function hasPartialCoordinates(latitude: number | undefined, longitude: number | undefined): boolean {
+  return (latitude === undefined) !== (longitude === undefined);
+}
+
+function partialCoordinatesError() {
+  return {
+    content: [{ type: "text" as const, text: "Please provide both latitude and longitude, or neither." }],
+    isError: true,
+  };
+}
+
 // Tool: set_default_location
 server.tool(
   "set_default_location",
   "Set a default location for weather queries when no location is specified",
   {
     location: z.string().optional().describe("City name to set as default"),
-    latitude: z.number().optional().describe("Latitude coordinate"),
-    longitude: z.number().optional().describe("Longitude coordinate"),
+    latitude: latitudeSchema.optional(),
+    longitude: longitudeSchema.optional(),
     name: z.string().optional().describe("Custom name for the location (used with coordinates)"),
   },
   async ({ location, latitude, longitude, name }) => {
@@ -245,6 +261,10 @@ server.tool(
       let lat: number;
       let lon: number;
       let locationName: string;
+
+      if (hasPartialCoordinates(latitude, longitude)) {
+        return partialCoordinatesError();
+      }
 
       // If coordinates provided, use them directly
       if (latitude !== undefined && longitude !== undefined) {
@@ -331,11 +351,11 @@ server.tool(
   "Search for a location by name to get coordinates",
   {
     query: z.string().describe("City name or location to search for"),
-    limit: z.number().optional().default(5).describe("Maximum number of results (1-10)"),
+    limit: limitSchema,
   },
   async ({ query, limit }) => {
     try {
-      const results = await searchLocation(query, Math.min(limit ?? 5, 10));
+      const results = await searchLocation(query, limit);
 
       if (results.length === 0) {
         return {
@@ -370,14 +390,18 @@ server.tool(
   "Get current weather conditions for a location",
   {
     location: z.string().optional().describe("City name to search for"),
-    latitude: z.number().optional().describe("Latitude coordinate"),
-    longitude: z.number().optional().describe("Longitude coordinate"),
+    latitude: latitudeSchema.optional(),
+    longitude: longitudeSchema.optional(),
   },
   async ({ location, latitude, longitude }) => {
     try {
       let lat = latitude;
       let lon = longitude;
       let locationName = location;
+
+      if (hasPartialCoordinates(lat, lon)) {
+        return partialCoordinatesError();
+      }
 
       // If location name provided, geocode it first
       if (location && (lat === undefined || lon === undefined)) {
@@ -438,15 +462,19 @@ server.tool(
   "Get weather forecast for a location (up to 16 days)",
   {
     location: z.string().optional().describe("City name to search for"),
-    latitude: z.number().optional().describe("Latitude coordinate"),
-    longitude: z.number().optional().describe("Longitude coordinate"),
-    days: z.number().optional().default(7).describe("Number of forecast days (1-16)"),
+    latitude: latitudeSchema.optional(),
+    longitude: longitudeSchema.optional(),
+    days: daysSchema,
   },
   async ({ location, latitude, longitude, days }) => {
     try {
       let lat = latitude;
       let lon = longitude;
       let locationName = location;
+
+      if (hasPartialCoordinates(lat, lon)) {
+        return partialCoordinatesError();
+      }
 
       // If location name provided, geocode it first
       if (location && (lat === undefined || lon === undefined)) {
@@ -483,8 +511,7 @@ server.tool(
         };
       }
 
-      const forecastDays = Math.max(1, Math.min(days ?? 7, 16));
-      const data = await getWeatherData(lat, lon, forecastDays);
+      const data = await getWeatherData(lat, lon, days);
       let formatted = formatForecast(data);
       if (locationName && !location) {
         formatted = `Location: ${locationName}\n\n${formatted}`;
